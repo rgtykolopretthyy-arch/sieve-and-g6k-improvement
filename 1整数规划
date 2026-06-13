@@ -1,0 +1,114 @@
+pip install z3-solver numpy
+import numpy as np
+from z3 import Solver, Int, Sum, sat
+
+
+def generate_instance(n=100, q=100, seed=None):
+    """
+    随机生成第二题实例:
+        A in Z_q^{100 x 100}
+        t in Z_q^{100}
+    """
+    rng = np.random.default_rng(seed)
+    A = rng.integers(0, q, size=(n, n), dtype=np.int64)
+    t = rng.integers(0, q, size=n, dtype=np.int64)
+    return A, t
+
+
+def solve_sis_infty_z3(A, t, q=100, gamma=15, timeout_ms=300_000):
+    """
+    求解:
+        A v + u = t mod q
+        ||u||_inf <= gamma
+        ||v||_inf <= gamma
+
+    返回:
+        u, v
+    """
+    A = np.array(A, dtype=np.int64)
+    t = np.array(t, dtype=np.int64)
+
+    n, m = A.shape
+    assert len(t) == n
+
+    solver = Solver()
+    solver.set("timeout", timeout_ms)
+
+    v = [Int(f"v_{j}") for j in range(m)]
+    u = [Int(f"u_{i}") for i in range(n)]
+    k = [Int(f"k_{i}") for i in range(n)]
+
+    # 盒约束
+    for j in range(m):
+        solver.add(v[j] >= -gamma, v[j] <= gamma)
+
+    for i in range(n):
+        solver.add(u[i] >= -gamma, u[i] <= gamma)
+
+    # 给 k 一个安全边界，避免无界整数影响求解效率
+    # |sum A_ij v_j| <= m * (q-1) * gamma
+    k_bound = (m * (q - 1) * gamma + gamma + q) // q + 10
+    for i in range(n):
+        solver.add(k[i] >= -k_bound, k[i] <= k_bound)
+
+    # Av + u - t = qk
+    for i in range(n):
+        lhs = Sum([int(A[i, j]) * v[j] for j in range(m)]) + u[i] - int(t[i])
+        solver.add(lhs == q * k[i])
+
+    result = solver.check()
+
+    if result != sat:
+        raise RuntimeError(f"Z3 failed: result = {result}")
+
+    model = solver.model()
+
+    v_sol = np.array([model[v[j]].as_long() for j in range(m)], dtype=np.int64)
+    u_sol = np.array([model[u[i]].as_long() for i in range(n)], dtype=np.int64)
+
+    return u_sol, v_sol
+
+
+def verify_solution(A, t, u, v, q=100, gamma=15, verbose=True):
+    """
+    验证:
+        ||u||_inf, ||v||_inf <= gamma
+        Av + u = t mod q
+    """
+    A = np.array(A, dtype=np.int64)
+    t = np.array(t, dtype=np.int64)
+    u = np.array(u, dtype=np.int64)
+    v = np.array(v, dtype=np.int64)
+
+    lhs = (A @ v + u - t) % q
+
+    ok_mod = np.all(lhs == 0)
+    ok_u = np.max(np.abs(u)) <= gamma
+    ok_v = np.max(np.abs(v)) <= gamma
+
+    if verbose:
+        print("mod condition:", ok_mod)
+        print("||u||_inf =", np.max(np.abs(u)))
+        print("||v||_inf =", np.max(np.abs(v)))
+        print("valid:", ok_mod and ok_u and ok_v)
+
+    return ok_mod and ok_u and ok_v
+
+
+if __name__ == "__main__":
+    n = 100
+    q = 100
+    gamma = 15
+
+    # 随机生成第二题实例
+    A, t = generate_instance(n=n, q=q, seed=2026)
+
+    u, v = solve_sis_infty_z3(A, t, q=q, gamma=gamma)
+
+    verify_solution(A, t, u, v, q=q, gamma=gamma)
+
+    print("\nu =")
+    print(u.tolist())
+
+    print("\nv =")
+    print(v.tolist())
